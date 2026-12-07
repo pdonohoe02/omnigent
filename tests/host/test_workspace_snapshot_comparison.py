@@ -19,6 +19,7 @@ from omnigent.api.workspace.v1alpha1.workspace_pb2 import (
     CHANGE_STATUS_MODIFIED,
     COMPARISON_KIND_BRANCH_POINT,
     COMPARISON_KIND_LAST_COMMIT,
+    COMPARISON_PROBLEM_MULTIPLE_REPOSITORIES,
     Comparison,
     ListBranchCommitsRequest,
     ListWorkingCopyChangesRequest,
@@ -431,3 +432,19 @@ async def test_a_snapshot_module_that_cant_import_is_logged_and_shutdown_goes_on
     await connect._close_working_copy_snapshots()
 
     assert "Couldn't remove the working-copy snapshot stores" in caplog.text
+
+
+async def test_a_snapshot_holding_a_nested_repository_answers_as_the_live_listing_does(
+    snapshots_on: None, tmp_path: Path
+) -> None:
+    """An untracked repository inside the workspace: several repositories, live or not."""
+    root = _repository(tmp_path / "repo")
+    (root / "a.txt").write_text("edited\n")
+    _repository(root / "nested")
+
+    await _captured(root)
+    response = await _changes(root)
+    live = await _changes(root, from_snapshot=False)
+
+    assert response.base.unavailable.problem == COMPARISON_PROBLEM_MULTIPLE_REPOSITORIES
+    assert live.base.unavailable.problem == COMPARISON_PROBLEM_MULTIPLE_REPOSITORIES
