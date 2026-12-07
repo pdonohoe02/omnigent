@@ -98,6 +98,12 @@ export interface ComparisonOwnerDependencies {
 /** Re-list visible changes this often, and more slowly after a slow or failed list. */
 export const POLL_MS = 30_000;
 export const SLOW_POLL_MS = 120_000;
+/** Host answers about the workspace itself, not one comparison: the runner lists it then. */
+const WORKSPACE_PROBLEMS = new Set([
+  "not_a_repository",
+  "multiple_repositories",
+  "no_default_branch",
+]);
 /** While the host captures its first snapshot of HEAD, so its changes show soon after. */
 export const SNAPSHOT_PENDING_POLL_MS = 2_000;
 /** A list slower than this switches to the slow poll. */
@@ -156,6 +162,11 @@ interface SessionState {
   listSerial: number;
   /** Which comparison `established` was listed as; a different one starts afresh. */
   listedKey: string | null;
+  /**
+   * The host answered that it can't compare this workspace at all, e.g. its root holds
+   * several repositories or none: the runner lists its uncommitted changes instead.
+   */
+  hostCantListWorkspace: boolean;
   /** Counts lists finished, so a reader can say which listing its read began under. */
   listsFinished: number;
   recoveryWaiters: { after: number; resolve: (relisted: boolean) => void }[];
@@ -275,6 +286,8 @@ export class WorkingCopyComparisonOwner {
   /** A new comparison, and a new ledger, even if nothing moved. */
   refresh(sessionId: string): void {
     const session = this.session(sessionId);
+    // Ask the host again: the workspace may have become one repository, or gained a branch.
+    session.hostCantListWorkspace = false;
     this.clearChoiceState(session);
     session.refreshQueued = true;
     session.dirty = true;
@@ -476,6 +489,7 @@ export class WorkingCopyComparisonOwner {
         recoveryUsed: new Map(),
         listSerial: 0,
         listedKey: null,
+        hostCantListWorkspace: false,
         listsFinished: 0,
         recoveryWaiters: [],
         listeners: new Set(),
@@ -511,6 +525,7 @@ export class WorkingCopyComparisonOwner {
    */
   private hostListsHead(session: SessionState): boolean {
     if (this.repository) return true;
+    if (session.hostCantListWorkspace) return false;
     return session.route?.state === "served" && session.route.snapshots === true;
   }
 
@@ -628,6 +643,7 @@ export class WorkingCopyComparisonOwner {
     this.abortList(session);
     session.established = null;
     session.problem = null;
+    session.hostCantListWorkspace = false;
     session.attempted = false;
     session.dirty = true;
     session.headOverride = false;
@@ -848,7 +864,10 @@ export class WorkingCopyComparisonOwner {
   }
 
   private accept(session: SessionState, listing: BranchPointListing): void {
+    // Only the workspace's own comparisons say whether the host can list the workspace.
+    const workspaceComparison = !this.repository && !session.custom;
     if (listing.kind === "comparison") {
+      if (workspaceComparison) session.hostCantListWorkspace = false;
       session.established = listing.comparison;
       session.problem = null;
       session.connectTimedOut = false;
@@ -859,6 +878,15 @@ export class WorkingCopyComparisonOwner {
     session.problem = listing.problem;
     // A definitive answer ends the comparison; a transient one keeps it on screen.
     if (!listing.problem.transient) session.established = null;
+    // Automatic then falls back, and Uncommitted changes come from the runner, as on a host
+    // without snapshots.
+    if (
+      workspaceComparison &&
+      !listing.problem.transient &&
+      WORKSPACE_PROBLEMS.has(listing.problem.reason)
+    ) {
+      session.hostCantListWorkspace = true;
+    }
   }
 
   private abortList(session: SessionState): void {

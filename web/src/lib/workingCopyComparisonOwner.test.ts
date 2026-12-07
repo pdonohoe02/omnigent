@@ -861,6 +861,33 @@ describe("a review of a repository folder", () => {
     expect(workspace.lists).toHaveLength(0);
   });
 
+  it("hands the workspace to the runner once the host says it can't compare it, until Refresh", async () => {
+    const test = harness({ route: { state: "served", snapshots: true } });
+    test.owner.register(SESSION, consumer("surface"));
+    await settle();
+    expect(test.snapshot().hostListsHead).toBe(true);
+    // A transient problem says nothing about the workspace.
+    await answer(test.lists[0], {
+      kind: "unavailable",
+      problem: { reason: "timeout", transient: true },
+    });
+    expect(test.snapshot().hostListsHead).toBe(true);
+
+    test.owner.refresh(SESSION);
+    await settle();
+    await answer(test.lists.at(-1), {
+      kind: "unavailable",
+      problem: { reason: "not_a_repository", transient: false },
+    });
+    expect(test.snapshot().hostListsHead).toBe(false);
+
+    test.owner.refresh(SESSION);
+    expect(test.snapshot().hostListsHead).toBe(true);
+    await settle();
+    await answer(test.lists.at(-1), listed("cmp_branch"));
+    expect(test.snapshot().hostListsHead).toBe(true);
+  });
+
   it("lists the workspace's last commit from the host too, where it serves snapshots", async () => {
     const test = harness({ route: { state: "served", snapshots: true } });
     test.setIntent("head");
