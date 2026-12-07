@@ -888,6 +888,43 @@ describe("a review of a repository folder", () => {
     expect(test.snapshot().hostListsHead).toBe(true);
   });
 
+  it("asks the host about the workspace again after a comparison, a new route, or forgetting", async () => {
+    const snapshots = { state: "served", snapshots: true } as const;
+    const test = harness({ route: snapshots });
+    let token = test.owner.register(SESSION, consumer("surface"));
+    await settle();
+    const refuse = (list: PendingList | undefined) =>
+      answer(list, {
+        kind: "unavailable",
+        problem: { reason: "multiple_repositories", transient: false },
+      });
+    await refuse(test.lists[0]);
+    expect(test.snapshot().hostListsHead).toBe(false);
+
+    // Automatic's next poll compares the workspace again, without Refresh.
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    await answer(test.lists.at(-1), listed("cmp_branch"));
+    expect(test.snapshot().hostListsHead).toBe(true);
+
+    test.owner.refresh(SESSION);
+    await settle();
+    await refuse(test.lists.at(-1));
+    test.watches[0]!.onRoute(snapshots); // the same answer again changes nothing
+    expect(test.snapshot().hostListsHead).toBe(false);
+    test.watches[0]!.onRoute({ state: "unreachable", message: "gone" });
+    test.watches[0]!.onRoute(snapshots); // the host came back
+    expect(test.snapshot().hostListsHead).toBe(true);
+
+    test.owner.refresh(SESSION);
+    await settle();
+    await refuse(test.lists.at(-1));
+    test.owner.unregister(SESSION, token);
+    await vi.advanceTimersByTimeAsync(IDLE_TTL_MS);
+    token = test.owner.register(SESSION, consumer("surface"));
+    expect(test.snapshot().hostListsHead).toBe(true);
+    test.owner.unregister(SESSION, token);
+  });
+
   it("lists the workspace's last commit from the host too, where it serves snapshots", async () => {
     const test = harness({ route: { state: "served", snapshots: true } });
     test.setIntent("head");

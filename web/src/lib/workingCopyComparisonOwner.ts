@@ -750,6 +750,7 @@ export class WorkingCopyComparisonOwner {
     session.slow = false;
     session.connectTimedOut = false;
     session.headOverride = false;
+    session.hostCantListWorkspace = false;
     session.recoveryUsed.clear();
     this.settleRecoveries(session, Number.POSITIVE_INFINITY, false);
   }
@@ -770,6 +771,8 @@ export class WorkingCopyComparisonOwner {
     const watch = this.deps.watchRoute({ sessionId: session.sessionId }, (route) => {
       if (generation !== this.generation || session.watch !== watchState) return;
       const wasAvailable = this.support(session).kind === "available";
+      // A host that came back, or turned snapshots on or off, is asked about the workspace again.
+      if (!sameRoute(session.route, route)) session.hostCantListWorkspace = false;
       session.route = route;
       const support = this.support(session);
       // A comparison can't outlive its host no longer serving them.
@@ -946,4 +949,10 @@ export class WorkingCopyComparisonOwner {
     session.snapshot = next;
     for (const listener of session.listeners) listener();
   }
+}
+
+/** Whether two answers about a session's host say the same thing. */
+function sameRoute(before: WorkspaceGitRoute | null, after: WorkspaceGitRoute): boolean {
+  if (before === null || before.state !== after.state) return false;
+  return before.state !== "served" || before.snapshots === (after as typeof before).snapshots;
 }

@@ -15,6 +15,7 @@ import {
   ComparisonKind,
   FileSearchMode,
   FileSearchSource,
+  NestedRepositoryHandling,
   SearchOrder,
   ListBranchCommitsRequestSchema,
   ListBranchCommitsResponseSchema,
@@ -1482,6 +1483,7 @@ describe("Git comparisons through the workspace API", () => {
     enable("workspace_api_server_access");
     const comparisons: unknown[] = [];
     const fromSnapshot: boolean[] = [];
+    const nestedRepositories: NestedRepositoryHandling[] = [];
     serveMethods({
       GetCapabilities: () =>
         new Response(capabilitiesBody("ListWorkingCopyChanges", "ReadBaseFile"), {
@@ -1491,6 +1493,7 @@ describe("Git comparisons through the workspace API", () => {
         const request = fromBinary(ListWorkingCopyChangesRequestSchema, body);
         comparisons.push(request.comparison);
         fromSnapshot.push(request.fromSnapshot);
+        nestedRepositories.push(request.nestedRepositories);
         const changes = create(ListWorkingCopyChangesResponseSchema, {
           base: { kind: ComparisonKind.BRANCH_POINT, base: "b".repeat(40) },
           files: [{ path: "src/a.ts", baseObject: "c".repeat(40) }],
@@ -1526,6 +1529,8 @@ describe("Git comparisons through the workspace API", () => {
     expect(comparisons).toEqual([expect.objectContaining({ kind: ComparisonKind.BRANCH_POINT })]);
     // This client reads a snapshot's head side from the snapshot, so it asks for one.
     expect(fromSnapshot).toEqual([true]);
+    // It lists a workspace with a nested repository from the runner, so it asks to be told.
+    expect(nestedRepositories).toEqual([NestedRepositoryHandling.AS_MULTIPLE_REPOSITORIES]);
     expect(base).toMatchObject({ path: "src/a.ts", encoding: "utf-8", content: "hi", bytes: 2 });
   });
 
