@@ -886,6 +886,23 @@ describe("a review of a repository folder", () => {
     await settle();
     await answer(test.lists.at(-1), listed("cmp_branch"));
     expect(test.snapshot().hostListsHead).toBe(true);
+
+    // A refusal from a list that started before Refresh doesn't undo it.
+    test.setIntent("head");
+    await settle();
+    const before = test.lists.at(-1);
+    expect(before?.spec).toEqual(LAST_COMMIT_SPEC);
+    test.owner.refresh(SESSION);
+    await settle();
+    expect(test.lists.at(-1)).toBe(before); // still in flight
+    await answer(before, {
+      kind: "unavailable",
+      problem: { reason: "multiple_repositories", transient: false },
+    });
+    await settle();
+    expect(test.lists.at(-1)).not.toBe(before);
+    expect(test.lists.at(-1)).toMatchObject({ refresh: true, spec: LAST_COMMIT_SPEC });
+    expect(test.snapshot().hostListsHead).toBe(true);
   });
 
   it("asks the host about the workspace again after a comparison, a new route, or forgetting", async () => {
@@ -913,6 +930,16 @@ describe("a review of a repository folder", () => {
     expect(test.snapshot().hostListsHead).toBe(false);
     test.watches[0]!.onRoute({ state: "unreachable", message: "gone" });
     test.watches[0]!.onRoute(snapshots); // the host came back
+    expect(test.snapshot().hostListsHead).toBe(true);
+
+    // Only a list started after Refresh can refuse the workspace again.
+    await Promise.all(test.open(test.lists).map((open) => answer(open, listed("cmp_branch"))));
+    test.owner.refresh(SESSION);
+    await settle();
+    await refuse(test.lists.at(-1));
+    expect(test.snapshot().hostListsHead).toBe(false);
+    test.watches[0]!.onRoute({ state: "served" }); // snapshots turned off on the host
+    test.watches[0]!.onRoute(snapshots); // and on again
     expect(test.snapshot().hostListsHead).toBe(true);
 
     test.owner.refresh(SESSION);

@@ -167,6 +167,8 @@ interface SessionState {
    * several repositories or none: the runner lists its uncommitted changes instead.
    */
   hostCantListWorkspace: boolean;
+  /** Lists numbered below this started before the host was last asked again; their refusals don't count. */
+  workspaceAnswersFrom: number;
   /** Counts lists finished, so a reader can say which listing its read began under. */
   listsFinished: number;
   recoveryWaiters: { after: number; resolve: (relisted: boolean) => void }[];
@@ -287,7 +289,7 @@ export class WorkingCopyComparisonOwner {
   refresh(sessionId: string): void {
     const session = this.session(sessionId);
     // Ask the host again: the workspace may have become one repository, or gained a branch.
-    session.hostCantListWorkspace = false;
+    this.askHostAboutWorkspace(session);
     this.clearChoiceState(session);
     session.refreshQueued = true;
     session.dirty = true;
@@ -490,6 +492,7 @@ export class WorkingCopyComparisonOwner {
         listSerial: 0,
         listedKey: null,
         hostCantListWorkspace: false,
+        workspaceAnswersFrom: 0,
         listsFinished: 0,
         recoveryWaiters: [],
         listeners: new Set(),
@@ -643,7 +646,7 @@ export class WorkingCopyComparisonOwner {
     this.abortList(session);
     session.established = null;
     session.problem = null;
-    session.hostCantListWorkspace = false;
+    this.askHostAboutWorkspace(session);
     session.attempted = false;
     session.dirty = true;
     session.headOverride = false;
@@ -750,9 +753,15 @@ export class WorkingCopyComparisonOwner {
     session.slow = false;
     session.connectTimedOut = false;
     session.headOverride = false;
-    session.hostCantListWorkspace = false;
+    this.askHostAboutWorkspace(session);
     session.recoveryUsed.clear();
     this.settleRecoveries(session, Number.POSITIVE_INFINITY, false);
+  }
+
+  /** Puts the host back in charge of the workspace until a list started from now refuses it. */
+  private askHostAboutWorkspace(session: SessionState): void {
+    session.hostCantListWorkspace = false;
+    session.workspaceAnswersFrom = session.listSerial + 1;
   }
 
   /** Answers the recoveries waiting on a list numbered below `finished`. */
@@ -772,7 +781,7 @@ export class WorkingCopyComparisonOwner {
       if (generation !== this.generation || session.watch !== watchState) return;
       const wasAvailable = this.support(session).kind === "available";
       // A host that came back, or turned snapshots on or off, is asked about the workspace again.
-      if (!sameRoute(session.route, route)) session.hostCantListWorkspace = false;
+      if (!sameRoute(session.route, route)) this.askHostAboutWorkspace(session);
       session.route = route;
       const support = this.support(session);
       // A comparison can't outlive its host no longer serving them.
@@ -843,11 +852,11 @@ export class WorkingCopyComparisonOwner {
       .fetchListing(session.sessionId, { refresh, signal: controller.signal, spec })
       .then(
         (listing) => {
-          if (current()) this.accept(session, listing);
+          if (current()) this.accept(session, listing, serial);
         },
         (error: unknown) => {
           if (!current() || controller.signal.aborted) return;
-          this.accept(session, { kind: "unavailable", problem: listingProblemFrom(error) });
+          this.accept(session, { kind: "unavailable", problem: listingProblemFrom(error) }, serial);
           // The host's answer about the session may have changed with it.
           session.watch?.ask();
         },
@@ -866,7 +875,7 @@ export class WorkingCopyComparisonOwner {
       });
   }
 
-  private accept(session: SessionState, listing: BranchPointListing): void {
+  private accept(session: SessionState, listing: BranchPointListing, serial: number): void {
     // Only the workspace's own comparisons say whether the host can list the workspace.
     const workspaceComparison = !this.repository && !session.custom;
     if (listing.kind === "comparison") {
@@ -885,6 +894,7 @@ export class WorkingCopyComparisonOwner {
     // without snapshots.
     if (
       workspaceComparison &&
+      serial >= session.workspaceAnswersFrom &&
       !listing.problem.transient &&
       WORKSPACE_PROBLEMS.has(listing.problem.reason)
     ) {
