@@ -43,6 +43,27 @@ import {
 } from "@/lib/workspaceTabPreferences";
 import { resetDesktopCommandsForTests, useDesktopCommand } from "@/lib/desktopCommands";
 import { WorkspacePanel } from "./WorkspacePanel";
+import { FALLBACK_SERVER_INFO, type ServerInfo } from "@/lib/capabilities";
+import type * as CapabilitiesModule from "@/lib/capabilities";
+import { openLinkInChromeBrowser, takeChromeBrowserLink } from "@/lib/chromeBrowserLinks";
+import { writeDefaultBrowser } from "@/lib/linkOpenPreferences";
+
+// The server info links read when they open; null leaves the cached value as it is.
+const cachedInfo = vi.hoisted(() => ({ value: null as ServerInfo | null }));
+vi.mock("@/lib/capabilities", async (importOriginal) => {
+  const original = await importOriginal<typeof CapabilitiesModule>();
+  return {
+    ...original,
+    getCachedServerInfo: () => cachedInfo.value ?? original.getCachedServerInfo(),
+  };
+});
+
+function offerChromeBrowserToLinks() {
+  cachedInfo.value = {
+    ...FALLBACK_SERVER_INFO,
+    features: { ...FALLBACK_SERVER_INFO.features, chrome_browser: true },
+  };
+}
 
 // The rail's content children are exercised by their own suites; stub them so
 // these tests focus on WorkspacePanel's own logic (the open-file/shell tab
@@ -1489,6 +1510,44 @@ describe('WorkspacePanel "+" new-tab menu', () => {
 
     expect(await screen.findByTestId("chrome-browser-pane-stub")).toBeInTheDocument();
     expect(onRightRailTabChange).not.toHaveBeenCalled();
+  });
+
+  describe("links with Chrome browser as the default browser", () => {
+    beforeEach(() => offerChromeBrowserToLinks());
+    afterEach(() => {
+      cachedInfo.value = null;
+      takeChromeBrowserLink("conv_ws");
+    });
+
+    it("opens a link in the session's Chrome browser tab", async () => {
+      const { onRightRailTabChange } = renderWorkspace({ showChromeBrowser: true });
+
+      let taken = false;
+      act(() => {
+        taken = openLinkInChromeBrowser("conv_ws", "https://wiki.example.com/page");
+      });
+
+      expect(taken).toBe(true);
+      expect(onRightRailTabChange).toHaveBeenCalledWith("chrome-browser");
+      expect(await screen.findByRole("tab", { name: "Chrome browser" })).toBeInTheDocument();
+      expect(takeChromeBrowserLink("conv_ws")).toBe("https://wiki.example.com/page");
+    });
+
+    it("leaves a link to another browser where the viewer can't have the tab", () => {
+      renderWorkspace({ showChromeBrowser: true, permissionLevel: 1 });
+      expect(openLinkInChromeBrowser("conv_ws", "https://wiki.example.com/page")).toBe(false);
+      cleanup();
+
+      // An admin without the owner grant can't have it either.
+      isSessionOwnerMock.mockReturnValue(false);
+      renderWorkspace({ showChromeBrowser: true, permissionLevel: 4 });
+      expect(openLinkInChromeBrowser("conv_ws", "https://wiki.example.com/page")).toBe(false);
+      cleanup();
+      isSessionOwnerMock.mockReturnValue(null);
+
+      renderWorkspace({ showChromeBrowser: false });
+      expect(openLinkInChromeBrowser("conv_ws", "https://wiki.example.com/page")).toBe(false);
+    });
   });
 
   it.each([
@@ -3029,6 +3088,23 @@ describe("WorkspacePanel desktop menu commands", () => {
     close();
     expect(onCloseFile).not.toHaveBeenCalled();
     expect(onHide).not.toHaveBeenCalled();
+  });
+
+  it("opens the Chrome browser tab for New Browser Tab when it is the default browser", () => {
+    writeDefaultBrowser("chrome");
+    offerChromeBrowserToLinks();
+    try {
+      const { onRightRailTabChange } = renderWorkspace({
+        showBrowserTab: true,
+        showChromeBrowser: true,
+      });
+      sendCommand({ command: "new-browser-tab", browserViewId: null });
+      expect(onRightRailTabChange).toHaveBeenCalledWith("chrome-browser");
+      expect(onRightRailTabChange).not.toHaveBeenCalledWith("browser");
+    } finally {
+      cachedInfo.value = null;
+      localStorage.clear();
+    }
   });
 
   it("opens New Browser Tab over an open file only once its viewer allows it", () => {
