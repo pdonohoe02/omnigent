@@ -94,7 +94,7 @@ import { SUBAGENT_TAB_FALLBACK_LABEL, SubagentTabPane, useSubagentTabLabels } fr
 import { type SubagentPanelOpener, SubagentPanelOpenerContext } from "./subagentPanelOpener";
 import { SideChatPane } from "@/components/chat/SideChatPane";
 import { useChatStore } from "@/store/chatStore";
-import { useCanStartSideChat } from "@/hooks/usePermissions";
+import { useCanStartSideChat, useIsSessionOwner } from "@/hooks/usePermissions";
 import { supportsSideChat } from "@/lib/sideChat";
 import { startSideChat, stopSideChat } from "./sideChatLifecycle";
 import { subagentSessionIdFromTab } from "@/lib/subagentTabs";
@@ -1309,8 +1309,10 @@ function WorkspacePanelImpl({
     panelOpen: open,
   });
   const floatingPanes = useFloatingPanesShown();
-  // The server refuses everyone but the session's owner, so others get no entry or tab.
-  const chromeBrowserAllowed = showChromeBrowser && isOwnerLevel(permissionLevel);
+  // The server refuses everyone but the root's owner grant, admins included, so others get
+  // no entry or tab; the permission level stands in until the session says.
+  const sessionOwner = useIsSessionOwner(conversationId);
+  const chromeBrowserAllowed = showChromeBrowser && (sessionOwner ?? isOwnerLevel(permissionLevel));
   const activeView = resolveWorkspaceActiveView(
     {
       rightRailTab,

@@ -199,9 +199,11 @@ vi.mock("@/components/chat/SideChatPane", () => ({
   ),
 }));
 const canEditMock = vi.hoisted(() => vi.fn(() => true));
+const isSessionOwnerMock = vi.hoisted(() => vi.fn((): boolean | null => null));
 vi.mock("@/hooks/usePermissions", async (importOriginal) => ({
   ...(await importOriginal<typeof UsePermissionsModule>()),
   useCanEdit: () => canEditMock(),
+  useIsSessionOwner: () => isSessionOwnerMock(),
 }));
 const isMobileMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock("@/hooks/useIsMobileViewport", () => ({ useIsMobileViewport: () => isMobileMock() }));
@@ -227,6 +229,7 @@ afterEach(() => {
   isMobileMock.mockReturnValue(false);
   floatingPanesMock.mockReturnValue(false);
   canEditMock.mockReturnValue(true);
+  isSessionOwnerMock.mockReturnValue(null);
   Reflect.deleteProperty(window, "omnigentDesktop");
   useTerminalsMock.mockReturnValue({ terminals: [], isLoading: false, error: null });
   useCreateTerminalMock.mockReturnValue({
@@ -1488,13 +1491,17 @@ describe('WorkspacePanel "+" new-tab menu', () => {
     expect(onRightRailTabChange).not.toHaveBeenCalled();
   });
 
-  it("offers non-owners no Chrome browser entry or tab", async () => {
+  it.each([
+    { viewer: "a reader", permissionLevel: 1, sessionOwner: null },
+    { viewer: "an admin without the owner grant", permissionLevel: 4, sessionOwner: false },
+  ])("offers $viewer no Chrome browser entry or tab", async ({ permissionLevel, sessionOwner }) => {
+    isSessionOwnerMock.mockReturnValue(sessionOwner);
     declaresShell();
     writeSessionWorkspaceState("conv_ws", { chromeBrowserOpen: true });
     renderWorkspace({
       showChromeBrowser: true,
       rightRailTab: "chrome-browser",
-      permissionLevel: 1,
+      permissionLevel,
     });
 
     expect(screen.queryByRole("tab", { name: "Chrome browser" })).toBeNull();
