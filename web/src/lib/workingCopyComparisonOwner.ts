@@ -758,10 +758,15 @@ export class WorkingCopyComparisonOwner {
     this.settleRecoveries(session, Number.POSITIVE_INFINITY, false);
   }
 
-  /** Puts the host back in charge of the workspace until a list started from now refuses it. */
-  private askHostAboutWorkspace(session: SessionState): void {
+  /**
+   * Puts the host back in charge of the workspace until a list started from now refuses it.
+   * Returns whether the host had refused it.
+   */
+  private askHostAboutWorkspace(session: SessionState): boolean {
+    const refused = session.hostCantListWorkspace;
     session.hostCantListWorkspace = false;
     session.workspaceAnswersFrom = session.listSerial + 1;
+    return refused;
   }
 
   /** Answers the recoveries waiting on a list numbered below `finished`. */
@@ -780,8 +785,11 @@ export class WorkingCopyComparisonOwner {
     const watch = this.deps.watchRoute({ sessionId: session.sessionId }, (route) => {
       if (generation !== this.generation || session.watch !== watchState) return;
       const wasAvailable = this.support(session).kind === "available";
-      // A host that came back, or turned snapshots on or off, is asked about the workspace again.
-      if (!sameRoute(session.route, route)) this.askHostAboutWorkspace(session);
+      // A host that came back, or turned snapshots on or off, is asked about the workspace
+      // again; if it had refused it, at once, as the runner stops listing it.
+      if (!sameRoute(session.route, route) && this.askHostAboutWorkspace(session)) {
+        session.dirty = true;
+      }
       session.route = route;
       const support = this.support(session);
       // A comparison can't outlive its host no longer serving them.

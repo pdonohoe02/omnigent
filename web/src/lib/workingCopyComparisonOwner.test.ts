@@ -950,6 +950,21 @@ describe("a review of a repository folder", () => {
     token = test.owner.register(SESSION, consumer("surface"));
     expect(test.snapshot().hostListsHead).toBe(true);
     test.owner.unregister(SESSION, token);
+
+    // A file view doesn't poll: handing the host the workspace back lists it from the host
+    // at once, rather than leaving the old refusal on screen.
+    const files = harness({ route: snapshots });
+    files.owner.register(SESSION, consumer("file"));
+    await settle();
+    await refuse(files.lists.at(-1));
+    const asked = files.lists.length;
+    files.watches[0]!.onRoute({ state: "served" });
+    files.watches[0]!.onRoute(snapshots);
+    await settle();
+    expect(files.lists).toHaveLength(asked + 1);
+    expect(files.snapshot().hostListsHead).toBe(true);
+    await answer(files.lists.at(-1), listed("cmp_branch"));
+    expect(files.snapshot()).toMatchObject({ problem: null, established: { id: "cmp_branch" } });
   });
 
   it("lists the workspace's last commit from the host too, where it serves snapshots", async () => {

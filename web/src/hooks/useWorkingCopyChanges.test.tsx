@@ -344,6 +344,9 @@ describe("useWorkingCopyChanges", () => {
           note: "Branch point works for a single Git repository.",
         }),
       );
+      // Each repository's changes come from the runner, as on a host without snapshots.
+      expect(workspace.runnerEnabled).toBe(true);
+      expect(result.current.data?.data.map((entry) => entry.path)).toEqual(["a/x.ts"]);
     },
   );
 
