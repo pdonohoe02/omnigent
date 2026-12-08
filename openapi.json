@@ -2154,6 +2154,201 @@
         "title": "CompletedEvent",
         "type": "object"
       },
+      "ContextBreakdownAttachment": {
+        "description": "One attachment still in a session's live conversation history.",
+        "properties": {
+          "bytes": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored or inline-decoded size in bytes; `None` when unknown (the file is gone or the block is a remote URL).",
+            "title": "Bytes"
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stored MIME type, e.g. `\"image/png\"`.",
+            "title": "Content Type"
+          },
+          "delivery": {
+            "description": "`\"inline\"` (sent to the model), `\"workspace\"` (saved to disk, as a native harness does with each attachment it can decode; only its path reaches the model) or `\"missing\"` (not delivered: the file record is gone, or a native harness could not write the block to disk).",
+            "enum": [
+              "inline",
+              "workspace",
+              "missing"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          },
+          "estimated_tokens": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated prompt tokens for an inline attachment; `None` when its type has no reliable estimate (e.g. a PDF) or it is not inline.",
+            "title": "Estimated Tokens"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Uploaded file id, e.g. `\"file_abc123\"`; `None` for bytes sent inline in the message.",
+            "title": "File Id"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Display name, e.g. `\"report.pdf\"`; `None` when unknown.",
+            "title": "Filename"
+          }
+        },
+        "required": [
+          "delivery"
+        ],
+        "title": "ContextBreakdownAttachment",
+        "type": "object"
+      },
+      "ContextBreakdownCategory": {
+        "description": "One row of a context breakdown.",
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Items the row covers, e.g. `2` attachments; `None` when a count does not apply.",
+            "title": "Count"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A short explanation to show under the row, e.g. `\"12 messages and tool calls\"`.",
+            "title": "Detail"
+          },
+          "kind": {
+            "description": "What the row covers: `\"system_prompt\"` (instructions Omnigent composes), `\"skills\"` (the skill listing inside them), `\"tools\"` (tool schemas), `\"attachments\"` (inline attachments), `\"history\"` (earlier messages and tool calls/results), `\"message\"` (the current message, itemized only by a runner), `\"other\"` (the measured total minus the itemized rows) or `\"free\"` (the window minus the measured total).",
+            "enum": [
+              "system_prompt",
+              "skills",
+              "tools",
+              "attachments",
+              "history",
+              "message",
+              "other",
+              "free"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "origin": {
+            "default": "server",
+            "description": "Who produced the row: the `\"server\"` from stored content, or the `\"runner\"` from the request it sent.",
+            "enum": [
+              "runner",
+              "server"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "source": {
+            "description": "`\"measured\"` (from the provider's report), `\"estimated\"` (from content size, or derived from an estimate) or `\"unknown\"` (no figure).",
+            "enum": [
+              "measured",
+              "estimated",
+              "unknown"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "tokens": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The row's size in tokens; `None` when it has no figure.",
+            "title": "Tokens"
+          }
+        },
+        "required": [
+          "kind",
+          "source"
+        ],
+        "title": "ContextBreakdownCategory",
+        "type": "object"
+      },
+      "ContextBreakdownMeasured": {
+        "description": "The provider-reported usage a breakdown is relative to.",
+        "properties": {
+          "context_window": {
+            "anyOf": [
+              {
+                "format": "int64",
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model's window in tokens, e.g. `200000`; `None` when it is not known.",
+            "title": "Context Window"
+          },
+          "total_tokens": {
+            "description": "Tokens the last turn's request used, e.g. `48200`.",
+            "format": "int64",
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_tokens"
+        ],
+        "title": "ContextBreakdownMeasured",
+        "type": "object"
+      },
       "ConversationDeleted": {
         "description": "Confirmation payload returned after deleting a conversation.",
         "properties": {
@@ -8348,6 +8543,21 @@
             "title": "Enabled Connections",
             "type": "array"
           },
+          "factory_available": {
+            "default": false,
+            "title": "Factory Available",
+            "type": "boolean"
+          },
+          "factory_ticket_cleanup": {
+            "default": true,
+            "title": "Factory Ticket Cleanup",
+            "type": "boolean"
+          },
+          "factory_ticket_events_newest_first": {
+            "default": false,
+            "title": "Factory Ticket Events Newest First",
+            "type": "boolean"
+          },
           "features": {
             "additionalProperties": {
               "type": "boolean"
@@ -8772,6 +8982,11 @@
             "title": "Space Copy",
             "type": "boolean"
           },
+          "space_drafts": {
+            "default": false,
+            "title": "Space Drafts",
+            "type": "boolean"
+          },
           "space_shared_list": {
             "default": false,
             "title": "Space Shared List",
@@ -8792,6 +9007,11 @@
             "title": "Space Template Links",
             "type": "boolean"
           },
+          "space_template_sample_data": {
+            "default": false,
+            "title": "Space Template Sample Data",
+            "type": "boolean"
+          },
           "space_templates": {
             "default": false,
             "title": "Space Templates",
@@ -8800,6 +9020,11 @@
           "spaces": {
             "default": false,
             "title": "Spaces",
+            "type": "boolean"
+          },
+          "ticket_activity_push": {
+            "default": false,
+            "title": "Ticket Activity Push",
             "type": "boolean"
           },
           "workflow_sharing": {
@@ -9534,6 +9759,61 @@
           "type"
         ],
         "title": "SessionContentBlock",
+        "type": "object"
+      },
+      "SessionContextBreakdown": {
+        "description": "Response for `GET /v1/sessions/{session_id}/context-breakdown`.\n\nOne resolved view: the server picks each row's figure and computes the\nremainder, so clients only render `categories` in order. Content a\nharness adds itself (its own system prompt, tool schemas, project\ninstructions) is only visible as part of the `\"other\"` row.",
+        "properties": {
+          "attachments": {
+            "description": "Attachments in the live history, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/ContextBreakdownAttachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "bytes_per_token": {
+            "description": "Ratio behind the text estimates, e.g. `4`.",
+            "format": "int64",
+            "title": "Bytes Per Token",
+            "type": "integer"
+          },
+          "categories": {
+            "description": "The rows, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/ContextBreakdownCategory"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "estimates_exceed_measured": {
+            "default": false,
+            "description": "The itemized estimates add up to more than the measured total, so they run high and `\"other\"` is `0`.",
+            "title": "Estimates Exceed Measured",
+            "type": "boolean"
+          },
+          "measured": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextBreakdownMeasured"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The provider-reported usage read with this breakdown; `None` when the harness has reported none, in which case there is no `\"other\"` or `\"free\"` row."
+          },
+          "session_id": {
+            "description": "The session, e.g. `\"conv_abc123\"`.",
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "bytes_per_token"
+        ],
+        "title": "SessionContextBreakdown",
         "type": "object"
       },
       "SessionCreateMetadata": {
@@ -11694,6 +11974,13 @@
             "description": "Number of approval prompts currently waiting on this session. Powers the sidebar's \"needs attention\" badge so a user with several sessions running can tell which ones are blocked on them without opening each chat. Sourced from the Omnigent server's in-memory `omnigent.runtime.pending_elicitations` index, which mirrors every `response.elicitation_request` event passing through `session_stream` and decrements when a verdict is dispatched. `0` when the session has no outstanding elicitations.",
             "format": "int64",
             "title": "Pending Elicitations Count",
+            "type": "integer"
+          },
+          "pending_elicitations_revision": {
+            "default": 0,
+            "description": "Changes on every park and resolve of this session's prompts, so a client sees a re-asked prompt even when the count reads the same. Clients fall back to the count and `updated_at` when a server omits it.",
+            "format": "int64",
+            "title": "Pending Elicitations Revision",
             "type": "integer"
           },
           "permission_level": {
@@ -21630,7 +21917,7 @@
     },
     "/v1/projects/{project_id}": {
       "delete": {
-        "description": "Delete one of the caller's projects.\n\nMember sessions are not deleted; they are left for the caller to\nunfile (clearing their `project_id`).\n\n**Returns:** `{\"id\": ..., \"object\": \"project.deleted\", \"deleted\": True}`.\n\n**Raises**\n\n- `OmnigentError` \u2014 401 if unauthenticated, 404 if not found / not owned by the caller.",
+        "description": "Delete one of the caller's projects.\n\nMember sessions are not deleted; they are left for the caller to\nunfile (clearing their `project_id`). Factory tickets must first be\nexplicitly removed through POST `/projects/{project_id}/tickets:delete-all`\nuntil its `remaining` count is zero; this DELETE never removes tickets.\n\n**Returns:** `{\"id\": ..., \"object\": \"project.deleted\", \"deleted\": True}`.\n\n**Raises**\n\n- `OmnigentError` \u2014 401 if unauthenticated, 404 if not found / not owned by the caller; 409 if tickets remain or another bounded share-cleanup batch requires retrying DELETE.",
         "operationId": "delete_project_v1_projects__project_id__delete",
         "parameters": [
           {
@@ -25023,6 +25310,50 @@
         "summary": "Update Comment",
         "tags": [
           "comments"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/context-breakdown": {
+      "get": {
+        "description": "Resolve what fills the session's context window into display rows.\n\nReturns the provider-reported total with the rows it splits into: the\nagent's system prompt, declared tool sources, attachments and\nconversation history as size-based estimates, then the remainder and\nthe free space.\n\n**Returns:** The resolved `SessionContextBreakdown`.\n\n**Raises**\n\n- `OmnigentError` \u2014 404 if the session does not exist or the caller cannot read it.",
+        "operationId": "get_session_context_breakdown_v1_sessions__session_id__context_breakdown_get",
+        "parameters": [
+          {
+            "description": "Session identifier, e.g. `\"conv_abc123\"`.",
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionContextBreakdown"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Session Context Breakdown",
+        "tags": [
+          "sessions"
         ]
       }
     },
@@ -29924,13 +30255,19 @@
         ]
       },
       "post": {
-        "description": "Create a private space from `{\"name\"}`; answers the space with 201.",
+        "description": "Create a private space from `{\"name\", \"description\"?, \"as_template\"?}`; answers the\nspace with 201.\n\nA `description` is the build the viewer means to start: the space is an unbuilt\ndraft, listed as one until a session builds it (see `draft` on the space). With\n`as_template` true, the space is a template from the start, and stays one.",
         "operationId": "create_space_v1_spaces_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "properties": {
+                  "as_template": {
+                    "type": "boolean"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
                   "name": {
                     "type": "string"
                   }
@@ -30016,6 +30353,62 @@
         ]
       }
     },
+    "/v1/spaces/sessions/{session_id}/choices": {
+      "get": {
+        "description": "A page of every space the caller can show beside one of their sessions,\n`{\"session_id\", \"items\", \"next_cursor\"}`: the shown ones, then those hidden from it,\neach with `shown`.",
+        "operationId": "session_space_choices_v1_spaces_sessions__session_id__choices_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Session Space Choices",
+        "tags": [
+          "spaces"
+        ]
+      }
+    },
     "/v1/spaces/shared": {
       "get": {
         "description": "A page of other people's spaces shared with the caller, `{\"items\", \"next_cursor\"}`, each with `shared_via` (`\"user\"` or `\"group\"`) and\n`owner_email` (the owner's display name). A page can be short and continue.",
@@ -30092,7 +30485,7 @@
     },
     "/v1/spaces/templates": {
       "get": {
-        "description": "A page of templates shared with the caller, `{\"items\", \"next_cursor\"}`, each as\n`GET /spaces/templates/{template_id}` answers it, with `shared_via`. A page can be\nshort and continue.",
+        "description": "A page of the caller's own published templates (`shared_via` `\"owner\"`), then\ntemplates shared with the caller, `{\"items\", \"next_cursor\"}`, each with `shared_via`\nand a summary of its published revision; `GET /spaces/templates/{template_id}` adds\nthe revision's page and defaults. A page can be short and continue.",
         "operationId": "space_templates_v1_spaces_templates_get",
         "parameters": [
           {
@@ -30129,7 +30522,7 @@
     },
     "/v1/spaces/templates/{template_id}": {
       "get": {
-        "description": "A template by the ID its link carries: `{\"template_id\", \"name\", \"owner_id\", \"owner_email\", \"browse_url\", \"revision\"}`, read from the space's code alone. Records\nthe link on the caller's shelf.",
+        "description": "A template by the ID its link carries: `{\"template_id\", \"name\", \"owner_id\", \"owner_email\", \"browse_url\", \"revision\"}`, where `revision` also has the published\n`html`, `sdk_version` and `collection_defaults`, read from the space's code alone.\nRecords the link on the caller's shelf.",
         "operationId": "space_template_v1_spaces_templates__template_id__get",
         "parameters": [
           {
@@ -30170,7 +30563,7 @@
     },
     "/v1/spaces/templates/{template_id}/use": {
       "post": {
-        "description": "Make a space the caller owns from a template, from `{\"name\"?}`: its published\ncode, with the revision's defaults as records. Answers the new space with 201.",
+        "description": "Make a space the caller owns from a template, from `{\"name\"?, \"sample_data\"?}`: its\npublished code, with the revision's defaults as records unless `sample_data` is\nfalse. Answers the new space with 201.",
         "operationId": "use_space_template_v1_spaces_templates__template_id__use_post",
         "parameters": [
           {
@@ -30190,6 +30583,9 @@
                 "properties": {
                   "name": {
                     "type": "string"
+                  },
+                  "sample_data": {
+                    "type": "boolean"
                   }
                 },
                 "required": [],
@@ -30924,7 +31320,7 @@
     },
     "/v1/spaces/{app_id}/copy": {
       "post": {
-        "description": "Make a copy the caller owns of a published space they can read, from\n`{\"name\"?, \"include_data\"?}`: its published code and, with `include_data`, its\nrecords. Answers the copy with 201.",
+        "description": "Make a copy the caller owns of a published space they can read, from\n`{\"name\"?, \"include_data\"?}`: its published code and, with `include_data`, its\nrecords. With `include_data` the space must also approve `data.read`, else 403.\nAnswers the copy with 201.",
         "operationId": "copy_space_v1_spaces__app_id__copy_post",
         "parameters": [
           {
@@ -31023,6 +31419,42 @@
         ]
       }
     },
+    "/v1/spaces/{app_id}/frame-errors": {
+      "post": {
+        "description": "A space frame's error report, `{\"category\", \"detail\"?}`: enumerated values only.\n\nAnswers 204 and records the category and detail on the request's audit row. A space the\nviewer can't read answers 404, and reports beyond the per-minute limit answer 429.",
+        "operationId": "report_frame_error_v1_spaces__app_id__frame_errors_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Report Frame Error",
+        "tags": [
+          "spaces"
+        ]
+      }
+    },
     "/v1/spaces/{app_id}/pin": {
       "put": {
         "description": "Pin or unpin a readable space with `{\"pinned\": bool}`; answers the shelf.",
@@ -31066,7 +31498,7 @@
     },
     "/v1/spaces/{app_id}/publish": {
       "post": {
-        "description": "Publish `{\"revision_id\", \"if_version\"}`; answers the space.",
+        "description": "Publish `{\"revision_id\", \"if_version\"}`; answers the space. An agent cannot publish\na template (403): its owner does.",
         "operationId": "publish_v1_spaces__app_id__publish_post",
         "parameters": [
           {
@@ -31452,7 +31884,7 @@
     },
     "/v1/spaces/{app_id}/share-mode": {
       "put": {
-        "description": "Share the space as a space or as a template (`{\"mode\"}`); needs manage, and is\nrefused (409) while it is shared with anyone. Answers the space.",
+        "description": "Answer the space's share mode (`{\"mode\"}`), which is fixed at creation: naming\nanother mode is refused (409 `mode_fixed`). Needs manage. Answers the space.",
         "operationId": "set_share_mode_v1_spaces__app_id__share_mode_put",
         "parameters": [
           {

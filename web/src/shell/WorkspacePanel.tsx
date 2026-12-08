@@ -577,10 +577,11 @@ function NewTabMenu({
             Side chat
           </DropdownMenuItem>
         )}
-        {extraItems.map(({ key, label, icon: Icon, onSelect }) => (
+        {extraItems.map(({ key, label, detail, icon: Icon, onSelect }) => (
           <DropdownMenuItem key={key} onSelect={onSelect} className="cursor-pointer">
             <Icon className="size-4" />
-            {label}
+            <span className="min-w-0 truncate">{label}</span>
+            {detail && <span className="ml-auto pl-4 text-muted-foreground">{detail}</span>}
           </DropdownMenuItem>
         ))}
         {canOpenShell &&
@@ -1305,6 +1306,7 @@ function WorkspacePanelImpl({
     // Phones have no rail: a requested space covers the session in its own drawer.
     mobile: isMobile,
     routed: !contained,
+    panelOpen: open,
   });
   const floatingPanes = useFloatingPanesShown();
   // The server refuses everyone but the session's owner, so others get no entry or tab.

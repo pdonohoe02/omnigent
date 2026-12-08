@@ -12,7 +12,10 @@ All of it is Factory's own fixed text, so nobody edits it, and it names only the
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+from omnigent.factory.work_rules import WORK_RULES_SETTING, has_default_landing, project_work_rules
 
 if TYPE_CHECKING:
     from omnigent.factory.identity_store import ProjectIdentity
@@ -69,16 +72,20 @@ around approvals.
 
 ### Stages
 Read the project's ordered stages with `omnigent_factory__project_get`. New tickets start
-in the first stage, and the last stage means complete. Move a ticket by its stage id, not
-by a stage's name, because projects rename, add and reorder stages; read them again after
-a refused move. Follow a stage's own instructions within the ticket's scope. A stage
-describes the work, not whether a session is running, and moving a ticket never grants an
-approval or answers a question.
+in the first stage. The stages with `is_complete` set come last and are end stages, which
+finish a ticket: one whose `outcome` is `done` means the work was delivered, and
+`cancelled` means it was dropped. Move a ticket by its stage id, not by a stage's name,
+because projects rename, add and reorder stages; read them again after a refused move.
+Follow a stage's own instructions within the ticket's scope. A stage describes the work,
+not whether a session is running, and moving a ticket never grants an approval or answers
+a question.
 
 ### What goes where on a ticket
 - The description holds the goal, what counts as done, and the current context.
-- Comments hold approaches, decisions, findings, evidence and results, and the link to
-  every pull request the work opens. Keep earlier comments; correct one with a new one.
+- Comments hold approaches, decisions, findings, evidence and results. Add every pull
+  request the work opens to the comment or update that reports it, as an `outputs` entry
+  of type `pull_request`, so the ticket lists it with its live state. Keep earlier
+  comments; correct one with a new one.
 - `omnigent_factory__ticket_update` changes the stage, description and labels, and can add
   the comment that explains the change in the same call. `add_labels` replaces any label
   with the same key, and `remove_labels` removes labels by key, so the others stay.
@@ -102,8 +109,9 @@ project's Reviewer sets `approved`, naming the exact commit reviewed. When a tic
 a sign-off, ask for it with `needs-human`.
 
 ### Finishing a ticket
-Move a ticket to the last stage only when the agreed outcome is delivered and checked.
-Then post its final update: one plain-language comment for people, with `final` set to
+Move a ticket to a `done` end stage only when the agreed outcome is delivered and checked,
+or to a `cancelled` one when the work is dropped, a duplicate or no longer wanted. Either
+way, post its final update: one plain-language comment for people, with `final` set to
 true, saying what was delivered or decided, what it means for them, any caveats or
 follow-ups, and links to the key evidence."""
 
@@ -170,9 +178,10 @@ handoff, not a reason to park a ticket.
 A new or replacement Lead session has none of the previous one's memory, so rebuild your
 state from the open tickets before you act. Read every page of
 `omnigent_factory__ticket_list`, and read each unfinished ticket with
-`omnigent_factory__ticket_get`. Its comments hold the findings and decisions so far and
-the links to its pull requests, `omnigent_factory__ticket_sessions` shows who has worked
-on it, and its open ask shows what is waiting on a person. If the project is linked to
+`omnigent_factory__ticket_get`. Its comments hold the findings and decisions so far, the
+`output` events in `omnigent_factory__ticket_events` link its pull requests,
+`omnigent_factory__ticket_sessions` shows who has worked on it, and its open ask shows
+what is waiting on a person. If the project is linked to
 Slack, its duplicate check keeps a thread from getting the same reply twice, so catching
 up on threads is safe.
 
@@ -316,10 +325,60 @@ ROUTER_GUIDANCE = "\n\n".join(
 )
 
 
-def for_session(identity: ProjectIdentity | None, *, router_id: str | None) -> str:
+def kind_section(settings: Mapping[str, Any]) -> str:
+    """Router classification guidance from the same policy used by sign-off decisions."""
+    rules = project_work_rules(settings)
+    if rules.error:
+        return (
+            "### Kind\nStored work_rules is invalid. Ask the owner to repair it; "
+            "landing is blocked."
+        )
+    lines = [
+        "### Kind",
+        "Give tickets a kind ID from the project registry below. Only the router, reviewer "
+        "or a person with Manager access can set kind. Filing and classification keep their "
+        "existing permissions; landing decisions remain advisory.",
+    ]
+    for kind in rules.kinds:
+        profiles = []
+        for requester, profile in (
+            ("owner", kind.land.owner),
+            ("other requesters", kind.land.non_owner),
+        ):
+            decision = (
+                "blocked (unconfigured)"
+                if profile is None
+                else ("requires " + ", ".join(profile.requires) if profile.allowed else "blocked")
+            )
+            profiles.append(f"{requester}: {decision}")
+        lines.append(f"- `{kind.id}` — {'; '.join(profiles)}.")
+    lines.append(
+        "Unknown kinds do not acquire a landing profile. Risk always adds risk-ok; outside "
+        "github: requests always need owner-ok for the exact commit. Review must match the "
+        "commit. A blocked profile stays blocked even with every sign-off. Ask for required "
+        "product-ok with needs-human after review; it still comes from a Manager in person."
+    )
+    return "\n".join(lines)
+
+
+def for_session(
+    identity: ProjectIdentity | None,
+    *,
+    router_id: str | None,
+    settings: Mapping[str, Any] | None = None,
+) -> str:
     """The guidance for a session working as *identity*, or as no role."""
     if identity is not None and identity.is_lead:
-        return LEAD_SKILL
-    if identity is not None and identity.id == router_id:
-        return ROUTER_GUIDANCE
-    return TICKET_WORK_INSTRUCTIONS
+        text = LEAD_SKILL
+    elif identity is not None and identity.id == router_id:
+        text = ROUTER_GUIDANCE
+    else:
+        return TICKET_WORK_INSTRUCTIONS
+    if (
+        settings is not None
+        and WORK_RULES_SETTING in settings
+        and not has_default_landing(settings)
+    ):
+        old_section = ROUTING_SECTION[ROUTING_SECTION.index("### Kind\n") :]
+        return text.replace(old_section, kind_section(settings))
+    return text

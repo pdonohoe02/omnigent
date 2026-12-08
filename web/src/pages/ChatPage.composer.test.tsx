@@ -4464,6 +4464,103 @@ describe("Composer shared visible controls", () => {
     ).toHaveAttribute("href", "/c/conv_child?debug=1");
   });
 
+  it("docks the context tray above the card and trades places with the slash menu", async () => {
+    useChatStore.setState({
+      conversationId: "conv_ctx",
+      contextWindow: 200_000,
+      tokensUsed: 50_000,
+    });
+    const breakdown = vi.spyOn(sessionsApi, "getSessionContextBreakdown").mockResolvedValue({
+      measured: { totalTokens: 50_000, contextWindow: 200_000 },
+      categories: [],
+      estimatesExceedMeasured: false,
+      attachments: [],
+      bytesPerToken: 4,
+    });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider>
+          <Composer {...composerProps()} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    const ring = screen.getByTestId("composer-context-ring");
+    const trayRegion = () => screen.queryByRole("region", { name: "Context usage" });
+
+    await user.click(ring);
+    const tray = await screen.findByRole("region", { name: "Context usage" });
+    // Same slot and surface as the slash menu: floating above the card, full width.
+    expect(tray.parentElement).toHaveAttribute("data-composer-card");
+    expect(tray).toHaveClass("absolute", "bottom-full", "w-full", "rounded-[16px]");
+    expect(breakdown).toHaveBeenCalledWith("conv_ctx", expect.anything());
+
+    // Typing a slash command takes the slot back, even without a click outside the tray.
+    act(() => textarea().focus());
+    expect(trayRegion()).toBeInTheDocument();
+    await user.keyboard("/");
+    expect(screen.getByTestId("slash-command-menu")).toBeInTheDocument();
+    expect(trayRegion()).not.toBeInTheDocument();
+
+    // And the ring takes it from the slash menu.
+    await user.click(ring);
+    expect(await screen.findByRole("region", { name: "Context usage" })).toBeInTheDocument();
+    expect(screen.queryByTestId("slash-command-menu")).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(trayRegion()).not.toBeInTheDocument();
+    expect(ring).toHaveFocus();
+  });
+
+  it.each(["space dock", "active turn"])(
+    "closes the context tray on Escape from the editor before the %s handler",
+    async (mode) => {
+      clearSessionDrafts();
+      useChatStore.setState({
+        conversationId: "conv_ctx",
+        contextWindow: 200_000,
+        tokensUsed: 50_000,
+      });
+      vi.spyOn(sessionsApi, "getSessionContextBreakdown").mockResolvedValue({
+        measured: { totalTokens: 50_000, contextWindow: 200_000 },
+        categories: [],
+        estimatesExceedMeasured: false,
+        attachments: [],
+        bytesPerToken: 4,
+      });
+      const props = composerProps({
+        status: "streaming",
+        isWorking: true,
+        onEscape: mode === "space dock" ? vi.fn() : undefined,
+      });
+      const user = userEvent.setup();
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TooltipProvider>
+            <Composer {...props} />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+
+      await user.click(screen.getByTestId("composer-context-ring"));
+      await screen.findByRole("region", { name: "Context usage" });
+      act(() => textarea().focus());
+      expect(textarea()).toHaveFocus();
+      expect(screen.getByRole("region", { name: "Context usage" })).toBeInTheDocument();
+      fireEvent.compositionStart(textarea());
+      await user.keyboard("{Escape}");
+      expect(screen.getByRole("region", { name: "Context usage" })).toBeInTheDocument();
+      fireEvent.compositionEnd(textarea());
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("region", { name: "Context usage" })).not.toBeInTheDocument();
+      expect(props.onStop).not.toHaveBeenCalled();
+      if (props.onEscape) expect(props.onEscape).not.toHaveBeenCalled();
+      act(() => textarea().focus());
+      await user.keyboard("{Escape}");
+      expect(props.onEscape ?? props.onStop).toHaveBeenCalledOnce();
+    },
+  );
+
   it("passes the real session id/host/workspace/creation-branch to useComposerGitStatus", () => {
     // The workspace bar is fed by the page adapter, not fixtures: assert the
     // page threads the actual session identity through useComposerGitStatus.
@@ -8525,6 +8622,132 @@ describe("Composer side-chat entry points", () => {
       trigger.removeEventListener("focus", restoredTriggerFocus);
     }
   });
+
+  it.each([
+    { harness: "codex-native", isNativeWrapper: true, status: "idle" },
+    { harness: "codex-native", isNativeWrapper: true, status: "streaming" },
+    { harness: "claude-native", isNativeWrapper: true, status: "idle" },
+    { harness: "claude-native", isNativeWrapper: true, status: "streaming" },
+    { harness: "openai-agents", isNativeWrapper: false, status: "idle" },
+    { harness: "openai-agents", isNativeWrapper: false, status: "streaming" },
+  ] as const)(
+    "opens a pending side chat for a bare command on $harness while $status",
+    ({ harness, isNativeWrapper, status }) => {
+      useChatStore.setState({ sessionHarness: harness });
+      composerSessionSnapshot.sideChatAllowed = true;
+      const onSend = vi.fn();
+      const createSideChat = vi.spyOn(sessionsApi, "createSideChat");
+      renderWithTooltips(
+        <Composer
+          {...composerProps({
+            onSend,
+            status,
+            isWorking: status === "streaming",
+            isNativeWrapper,
+            permissionLevel: 4,
+          })}
+        />,
+      );
+
+      fireEvent.focus(textarea());
+      fireEvent.change(textarea(), { target: { value: "/side" } });
+      expect(screen.getByTestId("slash-menu-item-side")).toBeInTheDocument();
+      fireEvent.keyDown(textarea(), { key: "Enter" });
+      expect(textarea()).toHaveValue("/side ");
+      expect(screen.queryByTestId("slash-menu-item-side")).toBeNull();
+      fireEvent.keyDown(textarea(), { key: "Enter" });
+
+      const { sideChatToOpen, sideChatComposers } = useChatStore.getState();
+      expect(sideChatToOpen).toEqual({
+        childId: expect.stringMatching(/^pending:/),
+        parentId: "conv_test",
+      });
+      expect(sideChatComposers[sideChatToOpen!.childId]).toMatchObject({ autoFocus: true });
+      expect(textarea()).toHaveValue("");
+      expect(onSend).not.toHaveBeenCalled();
+      expect(createSideChat).not.toHaveBeenCalled();
+    },
+  );
+
+  // Generic harnesses read the command case-insensitively; Codex's native fork stays exact.
+  it("opens a pending side chat for a bare uppercase command on a generic harness", () => {
+    composerSessionSnapshot.sideChatAllowed = true;
+    const onSend = vi.fn();
+    const createSideChat = vi.spyOn(sessionsApi, "createSideChat");
+    renderWithTooltips(<Composer {...composerProps({ onSend, permissionLevel: 4 })} />);
+
+    fireEvent.change(textarea(), { target: { value: "/SIDE " } });
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+
+    const { sideChatToOpen, sideChatComposers } = useChatStore.getState();
+    expect(sideChatToOpen).toEqual({
+      childId: expect.stringMatching(/^pending:/),
+      parentId: "conv_test",
+    });
+    expect(sideChatComposers[sideChatToOpen!.childId]).toMatchObject({ autoFocus: true });
+    expect(textarea()).toHaveValue("");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(createSideChat).not.toHaveBeenCalled();
+  });
+
+  it.each(["slash menu", "add menu"])(
+    "opens a native side chat when the %s fills a bare command",
+    async (entryPoint) => {
+      useChatStore.setState({ sessionHarness: "codex-native" });
+      composerSessionSnapshot.sideChatAllowed = true;
+      const onSend = vi.fn();
+      renderWithTooltips(
+        <Composer {...composerProps({ onSend, isNativeWrapper: true, permissionLevel: 4 })} />,
+      );
+
+      if (entryPoint === "slash menu") {
+        fireEvent.change(textarea(), { target: { value: "/side" } });
+        fireEvent.click(screen.getByTestId("slash-menu-item-side"));
+      } else {
+        fireEvent.keyDown(screen.getByRole("button", { name: "Add" }), { key: "ArrowDown" });
+        fireEvent.click(screen.getByTestId("composer-side-chat-action"));
+        await waitFor(() => expect(textarea()).toHaveFocus());
+      }
+      expect(textarea()).toHaveValue("/side ");
+      fireEvent.keyDown(textarea(), { key: "Enter" });
+
+      const { sideChatToOpen, sideChatComposers } = useChatStore.getState();
+      expect(sideChatToOpen).toEqual({
+        childId: expect.stringMatching(/^pending:/),
+        parentId: "conv_test",
+      });
+      expect(sideChatComposers[sideChatToOpen!.childId]).toMatchObject({ autoFocus: true });
+      expect(textarea()).toHaveValue("");
+      expect(onSend).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["idle", "streaming"] as const)(
+    "keeps native /side questions on the fork path while %s",
+    (status) => {
+      useChatStore.setState({ sessionHarness: "codex-native" });
+      composerSessionSnapshot.sideChatAllowed = true;
+      const onSend = vi.fn();
+      renderWithTooltips(
+        <Composer
+          {...composerProps({
+            onSend,
+            status,
+            isWorking: status === "streaming",
+            isNativeWrapper: true,
+            permissionLevel: 4,
+          })}
+        />,
+      );
+
+      fireEvent.change(textarea(), { target: { value: "/side What changed?" } });
+      fireEvent.keyDown(textarea(), { key: "Enter" });
+
+      expect(onSend).toHaveBeenCalledExactlyOnceWith("/side What changed?", undefined);
+      expect(useChatStore.getState().sideChatToOpen).toBeNull();
+      expect(textarea()).toHaveValue("");
+    },
+  );
 
   it("focuses the native side-chat question after the add menu closes", async () => {
     const user = userEvent.setup();

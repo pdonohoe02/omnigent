@@ -17,12 +17,14 @@ import threading
 import time
 import urllib.parse
 import weakref
+from collections import deque
 from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
     Coroutine,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
@@ -35,11 +37,11 @@ import httpx
 from fastapi import (
     HTTPException,
     Request,
-    UploadFile,
 )
 from fastapi.responses import Response
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError, StatementError
+from starlette.datastructures import UploadFile
 
 from omnigent.codex_approval_modes import CODEX_NATIVE_PERMISSION_VALUES
 from omnigent.db.utils import generate_task_id
@@ -141,6 +143,7 @@ from omnigent.server.auth import (
     env_var_is_truthy,
 )
 from omnigent.server.background_session_titles import saved_workflow_run_title
+from omnigent.server.creation_logging import record_runner_connect_wait
 from omnigent.server.host_registry import (
     HostConnection,
     HostLaunchResult,
@@ -226,6 +229,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _HOST_LAUNCH_RESULT_TIMEOUT_S,
     _KIMI_NATIVE_HARNESS,
     _LABEL_VALUE_MAX_LEN,
+    _LAST_CONTEXT_WINDOW_LABEL_KEY,
     _LAST_TASK_ERROR_AGENT_NAME_LABEL_KEY,
     _LAST_TASK_ERROR_AT_LABEL_KEY,
     _LAST_TASK_ERROR_CAUSE_LABEL_KEY,
@@ -247,11 +251,13 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _RUNNER_FORWARD_TIMEOUT,
     _SERVER_STREAM_EVENT_ADAPTER,
     _SESSION_STREAM_HEARTBEAT_INTERVAL_S,
+    _SESSION_TURN_END_HISTORY_LIMIT,
     _SHARED_DISCOVERY_KEY,
     _SLASH_COMMAND_TYPE,
     _STOP_RUNNER_RESULT_TIMEOUT_S,
     _STOP_SESSION_TYPE,
     _TURN_ACTOR_LABEL,
+    _TURN_LEVEL_CAP_LABEL,
     _UI_ADDED_AGENT_TITLE_PREFIX,
     _UPLOAD_READ_CHUNK_BYTES,
     COST_CONTROL_OVERRIDE_VALUES,
@@ -263,6 +269,7 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _model_options_inflight,
     _model_options_stale,
     _native_ask_gate_locks,
+    _next_status_intake,
     _pending_policy_ask_writes,
     _pushed_model_options_cache,
     _read_explicit_unread,
@@ -272,10 +279,12 @@ from omnigent.server.routes._sessions.common import (  # noqa: F401
     _session_background_task_count_cache,
     _session_background_tasks_cache,
     _session_blocked_on_cache,
+    _session_last_applied_intake,
     _session_mcp_startup_cache,
     _session_sandbox_status_cache,
     _session_status_cache,
     _session_terminal_pending_cache,
+    _session_turn_end_notifications,
     _unbound_managed_launch_tasks,
     build_policy_engine,
     get_agent_cache,
@@ -336,6 +345,7 @@ from omnigent.server.schemas import (
 )
 from omnigent.server.session_instructions import with_session_instructions
 from omnigent.server.session_metadata_logging import harness_attributes
+from omnigent.server.session_provenance import with_execution_source
 from omnigent.server.startup_inputs import ManagedStartupInputs, StartupInputContext
 from omnigent.spec.types import (
     AgentSpec,
@@ -5418,6 +5428,36 @@ def _failure_log_detail(error: ErrorDetail | None) -> str:
     return f"{message[:_FAILURE_LOG_DETAIL_MAX_CHARS]}… (+{dropped} chars)"
 
 
+def _notify_status_turn_end(
+    session_id: str,
+    *,
+    response_id: str | None = None,
+    status_intake: int | None = None,
+) -> None:
+    """Notify once for a recent completed turn, even when its status is stale."""
+    if status_intake is None:
+        status_intake = _next_status_intake()
+    last_intake, notified_responses = _session_turn_end_notifications.get(
+        session_id, (-1, deque(maxlen=_SESSION_TURN_END_HISTORY_LIMIT))
+    )
+    if response_id is not None and response_id in notified_responses:
+        return
+    if (
+        status_intake is not None
+        and (response_id is None or not notified_responses)
+        and last_intake > status_intake
+    ):
+        return
+    session_pull_requests.notify_turn_end(session_id)
+    background_session_titles.notify_turn_end(session_id)
+    if response_id is not None:
+        notified_responses.append(response_id)
+    _session_turn_end_notifications[session_id] = (
+        max(last_intake, status_intake),
+        notified_responses,
+    )
+
+
 def _publish_status(
     session_id: str,
     status: str,
@@ -5434,6 +5474,8 @@ def _publish_status(
     disconnect_evidence: Mapping[str, str] | None = None,
     turn_completed: bool = False,
     background_agents: list[BackgroundTaskInfo] | None = None,
+    status_intake: int | None = None,
+    status_at_intake: str | None = None,
 ) -> None:
     """
     Publish a typed :class:`SessionStatusEvent` to the live stream and
@@ -5451,6 +5493,11 @@ def _publish_status(
     claude-native forwarder — leave the sidebar stuck on "idle"
     while the chat itself shows "Working…".
 
+    :param status_intake: Sequence taken when the caller read this status edge.
+        A later-applied intake supersedes this edge, without undoing label writes.
+        A superseded terminal edge still completes its scheduled run and notifies
+        turn-end listeners without replacing the newer status.
+    :param status_at_intake: Cached status before the caller awaited preparation.
     :param session_id: Session/conversation identifier.
     :param status: New session status value.
     :param error: Failure detail to forward on a ``"failed"``
@@ -5478,6 +5525,50 @@ def _publish_status(
         left running, on its ``"waiting"`` edge. Kept for snapshots until the
         next non-``waiting`` edge; ignored on every other status.
     """
+    if status_intake is None:
+        status_intake = _next_status_intake()
+    if _session_last_applied_intake.get(session_id, 0) > status_intake:
+        _logger.debug(
+            "Dropping stale session status for session=%s: incoming=%s current=%s "
+            "intake=%s last_applied_intake=%s",
+            session_id,
+            status,
+            _session_status_cache.get(session_id),
+            status_intake,
+            _session_last_applied_intake.get(session_id, 0),
+        )
+        # Completion belongs to the ended turn, even when a newer turn is running.
+        # The store transitions a scheduled run only while that run is still running.
+        if status == "idle" and scheduled_run_outcome != "failed":
+            session_live_state.persist_scheduled_run_completion(
+                session_id, "succeeded", turn_completed=turn_completed
+            )
+            if status_at_intake in ("running", "waiting") and persist_live_status:
+                _notify_status_turn_end(
+                    session_id,
+                    response_id=response_id if turn_completed else None,
+                    status_intake=status_intake,
+                )
+        elif status == "failed" or scheduled_run_outcome == "failed":
+            session_live_state.persist_scheduled_run_completion(
+                session_id,
+                "failed",
+                error_code=(
+                    "incomplete"
+                    if scheduled_run_outcome == "failed"
+                    else error.code
+                    if error is not None
+                    else None
+                ),
+                error=(
+                    "runner disappeared before the turn reached a terminal state"
+                    if scheduled_run_outcome == "failed"
+                    else error.message
+                    if error is not None
+                    else None
+                ),
+            )
+        return
     # ``failed`` is sticky against a trailing ``idle``. A turn error is
     # terminal — it must not be silently downgraded to ``idle`` by a
     # follow-on quiescence signal. This matters for claude-native: the
@@ -5504,6 +5595,10 @@ def _publish_status(
         return
     previous_status = _session_status_cache.get(session_id)
     _session_status_cache[session_id] = status
+    if previous_status != status:
+        _session_last_applied_intake[session_id] = max(
+            _session_last_applied_intake.get(session_id, 0), status_intake
+        )
     if status not in ("running", "waiting"):
         session_live_state.record_child_status(
             session_id, None, status, handoffs=session_live_state.handoff_count(session_id)
@@ -5522,8 +5617,11 @@ def _publish_status(
         # A turn can open or merge a PR while nobody watches, and the first turn's
         # reply can name a session better than its first message did. Stops and
         # archives publish idle without persisting it, and skip both.
-        session_pull_requests.notify_turn_end(session_id)
-        background_session_titles.notify_turn_end(session_id)
+        _notify_status_turn_end(
+            session_id,
+            response_id=response_id if turn_completed else None,
+            status_intake=status_intake,
+        )
     # Mirror the transition onto the conversation row (best-effort,
     # deduplicated, off-loop) so replicas that don't hold this session's
     # runner tunnel serve the same sidebar status.
@@ -6480,11 +6578,21 @@ async def _wait_for_runner_client_impl(
     if tunnel_registry is None:
         return await _get_runner_client(session_id, runner_router)
     started = time.monotonic()
-    session = await _await_runner_connect(
-        tunnel_registry,
-        runner_id,
-        timeout_s=timeout_s,
-        runner_exit_reports=runner_exit_reports,
+    try:
+        session = await _await_runner_connect(
+            tunnel_registry,
+            runner_id,
+            timeout_s=timeout_s,
+            runner_exit_reports=runner_exit_reports,
+        )
+    except asyncio.CancelledError:
+        record_runner_connect_wait(time.monotonic() - started, "cancelled")
+        raise
+    except Exception:
+        record_runner_connect_wait(time.monotonic() - started, "error")
+        raise
+    record_runner_connect_wait(
+        time.monotonic() - started, "connected" if session is not None else "not_connected"
     )
     client: httpx.AsyncClient | None = None
     attempts = 0
@@ -6713,6 +6821,37 @@ _relaunch_last_attempt: WorkspaceScopedCache[str, _HostLaunchAttempt] = Workspac
 _RELAUNCH_MEMO_MAX = 512
 # custom-lint: disable-next=workspace-scoped-cache -- set of Task objects
 _detached_supersede_stops: set[asyncio.Task[None]] = set()
+# Managed launches parked on a session's runner, woken when a relaunch rebinds it.
+_runner_rebind_waiters: WorkspaceScopedCache[str, set[asyncio.Event]] = WorkspaceScopedCache()
+
+
+def _notify_runner_rebound(session_id: str) -> None:
+    """Wake the managed launches waiting on the runner *session_id* was bound to.
+
+    :param session_id: Session whose runner binding a relaunch just replaced.
+    """
+    for rebound in _runner_rebind_waiters.get(session_id) or ():
+        rebound.set()
+
+
+@contextlib.contextmanager
+def _runner_rebind_signal(session_id: str) -> Iterator[asyncio.Event]:
+    """Yield an event set whenever a relaunch on this replica rebinds *session_id*.
+
+    :param session_id: Session whose runner binding to watch.
+    """
+    rebound = asyncio.Event()
+    waiters = _runner_rebind_waiters.get(session_id)
+    if waiters is None:
+        waiters = set()
+        _runner_rebind_waiters[session_id] = waiters
+    waiters.add(rebound)
+    try:
+        yield rebound
+    finally:
+        waiters.discard(rebound)
+        if not waiters and _runner_rebind_waiters.get(session_id) is waiters:
+            _runner_rebind_waiters.pop(session_id, None)
 
 
 # Ancestor rows read per ownership check; deeper chains leave the runner up.
@@ -7057,6 +7196,7 @@ async def _launch_runner_on_host_locked(
             error_code="session_binding_changed",
             error="the session's host or runner changed before the runner could start",
         )
+    _notify_runner_rebound(conv.id)
     if recovery:
         rebound_recovery = replace(recovery, runner_id=new_runner_id)
         if not await asyncio.to_thread(
@@ -7604,7 +7744,8 @@ async def _wait_for_managed_runner_tunnel(
     :param settle_failure: Publish and settle a timeout immediately. Callers
         with rollback work can defer settlement until cleanup finishes.
     :param conversation_store: Store to re-read the session's runner binding
-        from after a timeout, or ``None`` to wait only for *runner_id*.
+        from at startup, on a rebind, or after a timeout. Pass ``None`` to wait
+        only for *runner_id*.
     :param host_id: Host the runner was launched on. A binding to any other
         host is not followed.
     :param acknowledged: Whether the host confirmed it spawned *runner_id*. A
@@ -7620,42 +7761,74 @@ async def _wait_for_managed_runner_tunnel(
         connect_timeout_s *= _ACKNOWLEDGED_RELAUNCH_CONNECT_FACTOR
     follow_deadline = time.monotonic() + _facade._MANAGED_RUNNER_REPLACEMENT_WAIT_S
     awaited_runner_ids: set[str] = set()
-    while True:
-        runner = await tunnel_registry.wait_for_runner(runner_id, timeout_s=connect_timeout_s)
-        if runner is not None:
-            return True
-        awaited_runner_ids.add(runner_id)
+
+    async def replacement_runner_id() -> str | None:
+        """The runner the session is now bound to on this host, if the wait may move to it."""
         if conversation_store is None or host_id is None or time.monotonic() >= follow_deadline:
-            break
+            return None
         try:
             bound = await asyncio.to_thread(
                 conversation_store.get_profile_host_binding, session_id
             )
         except ConversationNotFoundError:
-            break
-        remaining_s = follow_deadline - time.monotonic()
+            return None
         if (
-            remaining_s <= 0
+            time.monotonic() >= follow_deadline
             or bound.host_id != host_id
             or bound.runner_id is None
             or bound.runner_id in awaited_runner_ids
             or is_move_claim(bound.runner_id)
         ):
-            break
-        _logger.info(
-            "Managed runner %s was replaced by %s for session %s; waiting for the replacement",
-            runner_id,
-            bound.runner_id,
-            session_id,
-            extra={"session_id": session_id},
-        )
-        runner_id = bound.runner_id
-        # The message that relaunched it waits this long for a confirmed spawn.
-        connect_timeout_s = min(
-            _facade._HOST_RELAUNCH_RUNNER_CONNECT_TIMEOUT_S
-            * _ACKNOWLEDGED_RELAUNCH_CONNECT_FACTOR,
-            remaining_s,
-        )
+            return None
+        return bound.runner_id
+
+    with _runner_rebind_signal(session_id) as rebound:
+        awaited_runner_ids.add(runner_id)
+        replacement = await replacement_runner_id()
+        while True:
+            if replacement is not None:
+                _logger.info(
+                    "Managed runner %s was replaced by %s for session %s; "
+                    "waiting for the replacement",
+                    runner_id,
+                    replacement,
+                    session_id,
+                    extra={"session_id": session_id},
+                )
+                runner_id = replacement
+                connect_timeout_s = min(
+                    _facade._HOST_RELAUNCH_RUNNER_CONNECT_TIMEOUT_S
+                    * _ACKNOWLEDGED_RELAUNCH_CONNECT_FACTOR,
+                    follow_deadline - time.monotonic(),
+                )
+            awaited_runner_ids.add(runner_id)
+            replacement = None
+            connect = asyncio.ensure_future(
+                tunnel_registry.wait_for_runner(runner_id, timeout_s=connect_timeout_s)
+            )
+            try:
+                # A relaunch replaces the binding long before the replaced
+                # runner's wait would time out, so follow it as soon as it lands.
+                while replacement is None:
+                    rebind = asyncio.ensure_future(rebound.wait())
+                    try:
+                        await asyncio.wait({connect, rebind}, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        rebind.cancel()
+                    if connect.done():
+                        break
+                    rebound.clear()
+                    replacement = await replacement_runner_id()
+            finally:
+                if not connect.done():
+                    connect.cancel()
+                    await asyncio.gather(connect, return_exceptions=True)
+            if not connect.cancelled() and connect.result() is not None:
+                return True
+            if replacement is None:
+                replacement = await replacement_runner_id()
+            if replacement is None:
+                break
     _logger.error(
         "Managed runner connection timed out",
         extra=debug_event(
@@ -11405,6 +11578,33 @@ def _spec_harness(spec: AgentSpec) -> str:
     return canonicalize_harness(harness) or harness
 
 
+def _session_model_and_context_window(
+    conv: Conversation, spec: AgentSpec | None
+) -> tuple[str | None, int | None]:
+    from omnigent.llms.context_window import resolve_effective_context_window
+    from omnigent.onboarding.provider_config import harness_owns_its_credential
+
+    owns_model = spec is not None and harness_owns_its_credential(
+        conv.harness_override or _spec_harness(spec)
+    )
+    model = spec.executor.model if spec is not None and not owns_model else None
+    raw_window = conv.labels.get(_LAST_CONTEXT_WINDOW_LABEL_KEY)
+    if isinstance(raw_window, str) and raw_window.isdigit() and (observed := int(raw_window)) > 0:
+        return model, observed
+    if spec is None:
+        return model, None
+    try:
+        window = resolve_effective_context_window(
+            None if owns_model else spec.executor.context_window,
+            model,
+            model_override=conv.model_override,
+        )
+    except Exception:  # noqa: BLE001
+        _logger.debug("Could not resolve a context window for %s", conv.id, exc_info=True)
+        window = None
+    return model, window
+
+
 def _spec_config_flag_explicitly_disabled(spec: AgentSpec, key: str) -> bool:
     """
     Return whether an ``executor.config`` flag is explicitly set false.
@@ -11821,6 +12021,12 @@ def _reject_server_reserved_label_seed(
     """
     if not labels:
         return
+    from omnigent.factory.session_messaging import MANAGER_TARGET_LABEL
+
+    if MANAGER_TARGET_LABEL in labels:
+        raise OmnigentError(
+            "Factory manager labels are server-owned", code=ErrorCode.INVALID_INPUT
+        )
     from omnigent.factory.role_launch import ROLE_CONTINUATION_SOURCE_LABEL_KEY
     from omnigent.stores.sandbox_profile_store import PROFILE_LABEL_PREFIX
 
@@ -11919,11 +12125,14 @@ def _reject_server_reserved_label_seed(
             f"label {WORKTREE_ROOT_LABEL_KEY!r} is server-internal and cannot be set by clients",
             code=ErrorCode.INVALID_INPUT,
         )
+    from omnigent.session_level_cap import reject_level_cap_labels
+
     if _TURN_ACTOR_LABEL in labels:
         raise OmnigentError(
             f"label {_TURN_ACTOR_LABEL!r} is server-internal and cannot be set by clients",
             code=ErrorCode.INVALID_INPUT,
         )
+    reject_level_cap_labels(labels)
     # The browser-tool mode is fixed at creation: from the app's header, or the
     # label a continuation copies from its source.
     from omnigent.tools.browser_agent_tools import BROWSER_AGENT_TOOLS_CREATION_LABEL_KEYS
@@ -12331,13 +12540,17 @@ async def _notify_runner_of_bundled_child(
             if conversation is not None:
                 # The route forwards any initial input itself right after
                 # this notify, so a recovery turn would run it twice.
-                body = await with_session_instructions(
-                    build_runner_session_init_payload(
+                body = await with_execution_source(
+                    await with_session_instructions(
+                        build_runner_session_init_payload(
+                            conversation,
+                            server_version=VERSION,
+                            suppress_recovery_turn=True,
+                        ),
                         conversation,
-                        server_version=VERSION,
-                        suppress_recovery_turn=True,
                     ),
                     conversation,
+                    conversations=conversation_store,
                 )
         except Exception:  # noqa: BLE001 — must not fail the create, as on the JSON path.
             # The runner falls back to fetching the row.
